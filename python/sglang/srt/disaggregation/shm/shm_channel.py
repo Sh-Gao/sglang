@@ -47,7 +47,11 @@ def _load_cudart() -> ctypes.CDLL:
         ):
             try:
                 lib = ctypes.CDLL(name)
-                lib.cudaHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+                lib.cudaHostRegister.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_size_t,
+                    ctypes.c_uint,
+                ]
                 lib.cudaHostRegister.restype = ctypes.c_int
                 lib.cudaHostUnregister.argtypes = [ctypes.c_void_p]
                 lib.cudaHostUnregister.restype = ctypes.c_int
@@ -133,11 +137,15 @@ def _mbind_numa(addr: int, size_bytes: int, numa_node: int) -> bool:
     return ret == 0
 
 
-def _parallel_touch_pages(buf: mmap.mmap, size_bytes: int, num_threads: int = 8) -> None:
+def _parallel_touch_pages(
+    buf: mmap.mmap, size_bytes: int, num_threads: int = 8
+) -> None:
     """Touch 1 byte per 4KB page in parallel to fault physical NUMA-local pages quickly."""
     page_size = 4096
     mv = memoryview(buf)
-    chunk = max(page_size, ((size_bytes // max(1, num_threads)) // page_size) * page_size)
+    chunk = max(
+        page_size, ((size_bytes // max(1, num_threads)) // page_size) * page_size
+    )
 
     def _touch_range(start: int, end: int) -> None:
         for off in range(start, end, page_size):
@@ -393,7 +401,9 @@ class ShmSlotRingPool:
         if ref_count <= 0:
             raise ValueError("ref_count must be >= 1")
         with self._cond:
-            ok = self._cond.wait_for(lambda: len(self._free_slots) > 0, timeout=timeout_s)
+            ok = self._cond.wait_for(
+                lambda: len(self._free_slots) > 0, timeout=timeout_s
+            )
             if not ok:
                 raise TimeoutError(
                     f"Timed out waiting for free SHM ring slot on {self.shm_name} "

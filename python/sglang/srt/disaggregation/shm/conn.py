@@ -78,7 +78,9 @@ def _deserialize_aux_buffers(kv_args: KVArgs, aux_index: int, blob: bytes) -> No
         offset += 8
         data = blob[offset : offset + length]
         offset += length
-        dst_addr = kv_args.aux_data_ptrs[buf_idx] + kv_args.aux_item_lens[buf_idx] * aux_index
+        dst_addr = (
+            kv_args.aux_data_ptrs[buf_idx] + kv_args.aux_item_lens[buf_idx] * aux_index
+        )
         dst_buf = (ctypes.c_byte * length).from_address(dst_addr)
         dst_buf[:] = data
 
@@ -187,14 +189,18 @@ class ShmKVManager(CommonKVManager):
 
         with torch.cuda.device(self.gpu_id):
             self.kv_ptrs_dev = torch.tensor(
-                self.kv_args.kv_data_ptrs, dtype=torch.int64, device=f"cuda:{self.gpu_id}"
+                self.kv_args.kv_data_ptrs,
+                dtype=torch.int64,
+                device=f"cuda:{self.gpu_id}",
             )
             self.transfer_stream = torch.cuda.Stream(device=self.gpu_id)
 
         self._zmq_ctx = zmq.Context()
         self._push_sockets: Dict[str, Tuple[zmq.Socket, threading.Lock]] = {}
         self._push_map_lock = threading.Lock()
-        self.session_id = f"shm_{os.getpid()}_r{self.kv_args.engine_rank}_{self.rank_port}"
+        self.session_id = (
+            f"shm_{os.getpid()}_r{self.kv_args.engine_rank}_{self.rank_port}"
+        )
         self._stop_event = threading.Event()
 
         shm_mb = int(os.environ.get("SGLANG_DISAGGREGATION_SHM_SIZE_MB", "1024"))
@@ -209,7 +215,9 @@ class ShmKVManager(CommonKVManager):
             self.transfer_info_lock = threading.Lock()
             self.transfer_queue: queue.Queue[_ShmTransferKVChunk] = queue.Queue()
 
-            shm_name = f"/sglang_pd_shm_{os.getpid()}_r{self.attn_tp_rank}_p{self.rank_port}"
+            shm_name = (
+                f"/sglang_pd_shm_{os.getpid()}_r{self.attn_tp_rank}_p{self.rank_port}"
+            )
             self.shm_pool = ShmSlotRingPool(
                 shm_name=shm_name,
                 total_bytes=shm_mb * (1024**2),
@@ -219,7 +227,9 @@ class ShmKVManager(CommonKVManager):
             )
             with torch.cuda.device(self.gpu_id):
                 self._staging_gpu = torch.empty(
-                    self.shm_pool.slot_bytes, dtype=torch.uint8, device=f"cuda:{self.gpu_id}"
+                    self.shm_pool.slot_bytes,
+                    dtype=torch.uint8,
+                    device=f"cuda:{self.gpu_id}",
                 )
             logger.info(
                 f"[ShmKVManager PREFILL rank={self.attn_tp_rank} gpu={self.gpu_id} numa={self.numa_node}] "
@@ -304,7 +314,9 @@ class ShmKVManager(CommonKVManager):
             self.local_ip.encode("ascii"),
             str(self.rank_port).encode("ascii"),
             kv_arr.tobytes() if not is_dummy else b"",
-            str(aux_index).encode("ascii") if (not is_dummy and aux_index is not None) else b"",
+            str(aux_index).encode("ascii")
+            if (not is_dummy and aux_index is not None)
+            else b"",
             str(required_dst_info_num).encode("ascii"),
             b"1" if is_dummy else b"0",
             decode_prefix_bytes,
@@ -403,9 +415,15 @@ class ShmKVManager(CommonKVManager):
             assert self.shm_pool is not None
             torch.cuda.set_device(self.gpu_id)
             bytes_per_page_all_layers = (
-                self.local_heads * self.num_layers * self.kv_count * self.page_size * self.head_bytes
+                self.local_heads
+                * self.num_layers
+                * self.kv_count
+                * self.page_size
+                * self.head_bytes
             )
-            max_pages_per_slot = max(1, self.shm_pool.slot_bytes // bytes_per_page_all_layers)
+            max_pages_per_slot = max(
+                1, self.shm_pool.slot_bytes // bytes_per_page_all_layers
+            )
 
             while not self._stop_event.is_set():
                 chunk = self.transfer_queue.get()
@@ -415,7 +433,9 @@ class ShmKVManager(CommonKVManager):
                         dst_reqs = list(self.transfer_infos.get(room, {}).values())
 
                     if not dst_reqs:
-                        self.record_failure(room, f"Missing decode transfer info for room {room}")
+                        self.record_failure(
+                            room, f"Missing decode transfer info for room {room}"
+                        )
                         self.update_status(room, KVPoll.Failed)
                         continue
 
@@ -437,7 +457,10 @@ class ShmKVManager(CommonKVManager):
 
                     if non_dummy_reqs:
                         slice_start = chunk.index_slice.start or 0
-                        min_dst_len = min(len(r.dst_kv_indices[chunk.index_slice]) for r in non_dummy_reqs)
+                        min_dst_len = min(
+                            len(r.dst_kv_indices[chunk.index_slice])
+                            for r in non_dummy_reqs
+                        )
                         p_indices = chunk.prefill_kv_indices[:min_dst_len]
                         total_pages = len(p_indices)
 
@@ -447,7 +470,9 @@ class ShmKVManager(CommonKVManager):
                             and self.pp_group.is_last_rank
                             and chunk.prefill_aux_index is not None
                         ):
-                            aux_blob = _serialize_aux_buffers(self.kv_args, chunk.prefill_aux_index)
+                            aux_blob = _serialize_aux_buffers(
+                                self.kv_args, chunk.prefill_aux_index
+                            )
 
                         if chunk.ready_event is not None:
                             self.transfer_stream.wait_event(chunk.ready_event)
@@ -457,20 +482,28 @@ class ShmKVManager(CommonKVManager):
                             sub_ranges.append((0, 0))
                         else:
                             for s in range(0, total_pages, max_pages_per_slot):
-                                sub_ranges.append((s, min(total_pages, s + max_pages_per_slot)))
+                                sub_ranges.append(
+                                    (s, min(total_pages, s + max_pages_per_slot))
+                                )
 
                         for sub_idx, (sub_s, sub_e) in enumerate(sub_ranges):
-                            sub_is_final = chunk.is_last and (sub_idx == len(sub_ranges) - 1)
+                            sub_is_final = chunk.is_last and (
+                                sub_idx == len(sub_ranges) - 1
+                            )
                             sub_pages = sub_e - sub_s
                             sub_bytes = sub_pages * bytes_per_page_all_layers
 
                             slot_id = -1
                             shm_off = 0
                             if sub_pages > 0:
-                                slot_id = self.shm_pool.acquire_slot(ref_count=len(non_dummy_reqs))
+                                slot_id = self.shm_pool.acquire_slot(
+                                    ref_count=len(non_dummy_reqs)
+                                )
                                 shm_off = self.shm_pool.slot_offset(slot_id)
                                 with torch.cuda.stream(self.transfer_stream):
-                                    sub_idx_dev = torch.from_numpy(p_indices[sub_s:sub_e]).to(
+                                    sub_idx_dev = torch.from_numpy(
+                                        p_indices[sub_s:sub_e]
+                                    ).to(
                                         device=f"cuda:{self.gpu_id}", non_blocking=True
                                     )
                                     kv_pack_ptr_head_outer(
@@ -488,7 +521,10 @@ class ShmKVManager(CommonKVManager):
                                         stream=self.transfer_stream,
                                     )
                                     self.shm_pool.region.copy_d2h_async(
-                                        shm_off, self._staging_gpu, sub_bytes, self.transfer_stream
+                                        shm_off,
+                                        self._staging_gpu,
+                                        sub_bytes,
+                                        self.transfer_stream,
                                     )
                                 self.transfer_stream.synchronize()
 
@@ -522,7 +558,9 @@ class ShmKVManager(CommonKVManager):
                             self.transfer_infos.pop(room, None)
 
                 except Exception as e:
-                    logger.exception(f"[ShmKVManager PREFILL] Transfer failed for room={room}: {e}")
+                    logger.exception(
+                        f"[ShmKVManager PREFILL] Transfer failed for room={room}: {e}"
+                    )
                     self.record_failure(room, str(e))
                     self.update_status(room, KVPoll.Failed)
                     with self.transfer_info_lock:
@@ -542,8 +580,12 @@ class ShmKVManager(CommonKVManager):
                         except Exception:
                             pass
 
-        threading.Thread(target=_bootstrap_and_ack_loop, daemon=True, name="shm-prefill-ctrl").start()
-        threading.Thread(target=_prefill_transfer_worker, daemon=True, name="shm-prefill-dma").start()
+        threading.Thread(
+            target=_bootstrap_and_ack_loop, daemon=True, name="shm-prefill-ctrl"
+        ).start()
+        threading.Thread(
+            target=_prefill_transfer_worker, daemon=True, name="shm-prefill-dma"
+        ).start()
 
     # ============================== Decode Threads ==============================
 
@@ -554,7 +596,9 @@ class ShmKVManager(CommonKVManager):
         aux_index: Optional[int],
     ) -> None:
         with self.decode_req_lock:
-            self.decode_req_indices[room] = np.array(kv_indices, dtype=np.int32, copy=True)
+            self.decode_req_indices[room] = np.array(
+                kv_indices, dtype=np.int32, copy=True
+            )
             self.decode_req_aux_idx[room] = aux_index
 
     def clear_decode_request(self, room: int) -> None:
@@ -611,7 +655,9 @@ class ShmKVManager(CommonKVManager):
                     if status == KVPoll.Success:
                         self._mark_prefill_rank_done(room, prefill_rank)
                     else:
-                        self.record_failure(room, f"Prefill rank {prefill_rank} reported failure")
+                        self.record_failure(
+                            room, f"Prefill rank {prefill_rank} reported failure"
+                        )
                         self.update_status(room, KVPoll.Failed)
 
         def _decode_gpu_worker() -> None:
@@ -627,7 +673,9 @@ class ShmKVManager(CommonKVManager):
                             dst_indices_full = self.decode_req_indices.get(room)
 
                         if dst_indices_full is not None:
-                            dst_sub = dst_indices_full[task.slice_start : task.slice_end]
+                            dst_sub = dst_indices_full[
+                                task.slice_start : task.slice_end
+                            ]
                             p_tp = task.prefill_tp_size
                             d_tp = self.attn_tp_size
                             p_heads = task.prefill_local_heads
@@ -648,12 +696,17 @@ class ShmKVManager(CommonKVManager):
                                 ratio = d_tp // p_tp
                                 src_head_off = (self.attn_tp_rank % ratio) * d_heads
                                 bytes_per_head = task.total_bytes // p_heads
-                                src_byte_off = task.shm_offset + src_head_off * bytes_per_head
+                                src_byte_off = (
+                                    task.shm_offset + src_head_off * bytes_per_head
+                                )
                                 copy_bytes = d_heads * bytes_per_head
                                 dst_head_off = 0
                                 slice_heads = d_heads
 
-                            if self._staging_gpu is None or self._staging_gpu.numel() < copy_bytes:
+                            if (
+                                self._staging_gpu is None
+                                or self._staging_gpu.numel() < copy_bytes
+                            ):
                                 self._staging_gpu = torch.empty(
                                     max(copy_bytes, 64 * (1024**2)),
                                     dtype=torch.uint8,
@@ -665,7 +718,10 @@ class ShmKVManager(CommonKVManager):
                                     device=f"cuda:{self.gpu_id}", non_blocking=True
                                 )
                                 region.copy_h2d_async(
-                                    src_byte_off, self._staging_gpu, copy_bytes, self.transfer_stream
+                                    src_byte_off,
+                                    self._staging_gpu,
+                                    copy_bytes,
+                                    self.transfer_stream,
                                 )
                                 kv_unpack_ptr_head_outer(
                                     self.kv_ptrs_dev,
@@ -694,11 +750,15 @@ class ShmKVManager(CommonKVManager):
                             with self.decode_req_lock:
                                 aux_idx = self.decode_req_aux_idx.get(room)
                             if aux_idx is not None:
-                                _deserialize_aux_buffers(self.kv_args, aux_idx, task.aux_blob)
+                                _deserialize_aux_buffers(
+                                    self.kv_args, aux_idx, task.aux_blob
+                                )
                         self._mark_prefill_rank_done(room, task.prefill_tp_rank)
 
                 except Exception as e:
-                    logger.exception(f"[ShmKVManager DECODE] Receive failed for room={room}: {e}")
+                    logger.exception(
+                        f"[ShmKVManager DECODE] Receive failed for room={room}: {e}"
+                    )
                     if task.slot_id >= 0:
                         try:
                             self._send_zmq(
@@ -711,8 +771,12 @@ class ShmKVManager(CommonKVManager):
                     self.record_failure(room, str(e))
                     self.update_status(room, KVPoll.Failed)
 
-        threading.Thread(target=_decode_zmq_loop, daemon=True, name="shm-decode-ctrl").start()
-        threading.Thread(target=_decode_gpu_worker, daemon=True, name="shm-decode-dma").start()
+        threading.Thread(
+            target=_decode_zmq_loop, daemon=True, name="shm-decode-ctrl"
+        ).start()
+        threading.Thread(
+            target=_decode_gpu_worker, daemon=True, name="shm-decode-dma"
+        ).start()
 
     def _mark_prefill_rank_done(self, room: int, prefill_rank: int) -> None:
         self.prefill_response_tracker[room].add(prefill_rank)

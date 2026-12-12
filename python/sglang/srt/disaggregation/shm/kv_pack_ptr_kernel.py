@@ -97,7 +97,11 @@ def kv_pack_ptr_head_outer(
         raise RuntimeError(
             "sglang_shm_kv_pack_ptr CUDA extension is required for pointer-array gather"
         )
-    s_ptr = int(stream.cuda_stream) if stream is not None else int(torch.cuda.current_stream().cuda_stream)
+    s_ptr = (
+        int(stream.cuda_stream)
+        if stream is not None
+        else int(torch.cuda.current_stream().cuda_stream)
+    )
     ext.kv_pack_ptr_head_outer(
         kv_ptrs_dev,
         page_indices_dev,
@@ -135,7 +139,11 @@ def kv_unpack_ptr_head_outer(
         raise RuntimeError(
             "sglang_shm_kv_pack_ptr CUDA extension is required for pointer-array scatter"
         )
-    s_ptr = int(stream.cuda_stream) if stream is not None else int(torch.cuda.current_stream().cuda_stream)
+    s_ptr = (
+        int(stream.cuda_stream)
+        if stream is not None
+        else int(torch.cuda.current_stream().cuda_stream)
+    )
     ext.kv_unpack_ptr_head_outer(
         kv_ptrs_dev,
         page_indices_dev,
