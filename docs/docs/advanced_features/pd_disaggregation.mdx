@@ -18,7 +18,7 @@ PD Disaggregation resolves these by separating the two stages, enabling tailored
 
 For the design details, please refer to [link](https://docs.google.com/document/d/1rQXJwKd5b9b1aOzLh98mnyMhBMhlxXA5ATZTHoQrwvc/edit?tab=t.0).
 
-The transfer engine is selected with `--disaggregation-transfer-backend`: `mooncake` (default), `mooncake_tcp`, `nixl`, `mori`, or `ascend`.
+The transfer engine is selected with `--disaggregation-transfer-backend`: `mooncake` (default), `mooncake_tcp`, `nixl`, `mori`, `ascend`, or `shm` (single-node host pinned shared memory).
 
 ## Decode allocation policy
 
@@ -928,3 +928,70 @@ sgl-router \
 --worker-urls http://${P_IP}:8000 http://${D_IP}:8001 \
 --host ${D_IP} --port 6688
 ```
+
+## SHM (Single-Node Host Pinned Shared Memory)
+
+The `shm` backend enables zero-dependency single-node PD disaggregation on multi-GPU PCIe servers without RDMA NICs, NVLink, or external transport libraries (`mooncake-transfer-engine` / `nixl`). It transfers KV cache pages through NUMA-aware host-pinned `/dev/shm` ring buffers using a fused 128-bit (`uint4`) pointer-array Head-Outer CUDA Gather/Scatter kernel and hardware Copy Engine DMA (`cudaMemcpyAsync`) on a dedicated non-blocking stream.
+
+### Requirements
+
+- Single-node Linux host with `/dev/shm` accessible by both Prefill and Decode processes (ensure Docker containers mount sufficient `--shm-size`, e.g., `--shm-size=8g` or `--ipc=host`).
+- Optional `libnuma` (`libnuma.so.1`) for automatic GPU-local NUMA memory binding (`MPOL_BIND`); gracefully falls back if unavailable.
+- No external transfer engine packages required.
+
+### Usage (Single-Node 4×GPU `1P2D`: TP2 Prefill + 2×TP1 Decode)
+
+#### Prefill (TP2 on GPUs 0,1)
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 python -m sglang.launch_server \
+  --model-path Qwen/Qwen3-8B \
+  --tp-size 2 \
+  --port 30000 \
+  --disaggregation-mode prefill \
+  --disaggregation-transfer-backend shm \
+  --disaggregation-bootstrap-port 8998
+```
+
+#### Decode 0 (TP1 on GPU 2) and Decode 1 (TP1 on GPU 3)
+
+```bash
+CUDA_VISIBLE_DEVICES=2 python -m sglang.launch_server \
+  --model-path Qwen/Qwen3-8B \
+  --tp-size 1 \
+  --port 30001 \
+  --disaggregation-mode decode \
+  --disaggregation-transfer-backend shm
+
+CUDA_VISIBLE_DEVICES=3 python -m sglang.launch_server \
+  --model-path Qwen/Qwen3-8B \
+  --tp-size 1 \
+  --port 30002 \
+  --disaggregation-mode decode \
+  --disaggregation-transfer-backend shm
+```
+
+#### Router
+
+```bash
+sgl-router \
+  --model-id Qwen/Qwen3-8B \
+  --no-tokenizer \
+  --worker-urls http://127.0.0.1:30000 http://127.0.0.1:30001 http://127.0.0.1:30002 \
+  --host 0.0.0.0 \
+  --port 8000
+```
+
+> On PCIe servers without hardware P2P / PCIe switches, pass `--disable-custom-all-reduce` and `NCCL_P2P_DISABLE=1` when using `tp-size >= 2`.
+
+### Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SGLANG_DISAGGREGATION_SHM_SIZE_MB` | `1024` | Total `/dev/shm` pinned ring buffer size in MiB per Prefill rank. |
+| `SGLANG_DISAGGREGATION_SHM_NUM_SLOTS` | `16` | Number of fixed-size ref-counted slots in each Prefill rank's ring pool. |
+
+### Limitations
+
+- Single-node only (Prefill and Decode processes must share `/dev/shm` on the same host).
+- Supports standard MHA/GQA and MLA models (including heterogeneous TP such as `TP2 -> TP1` and `TP1 -> TP2`); hybrid Mamba/SWA extra `state_indices` transfer is not yet supported.

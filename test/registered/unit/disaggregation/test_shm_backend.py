@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,6 +15,14 @@ import torch
 
 from sglang.srt.arg_groups.choices import DISAGG_TRANSFER_BACKEND_CHOICES
 from sglang.srt.disaggregation.common.header import TransportId
+from sglang.srt.disaggregation.shm.conn import (
+    _deserialize_aux_buffers,
+    _serialize_aux_buffers,
+    _ShmDecodeRegInfo,
+    _ShmRecvChunkTask,
+    _ShmTransferInfo,
+    _ShmTransferKVChunk,
+)
 from sglang.srt.disaggregation.shm.kv_pack_ptr_kernel import (
     kv_pack_ptr_head_outer,
     kv_unpack_ptr_head_outer,
@@ -42,6 +51,44 @@ def test_transfer_backend_shm_registration():
     ):
         cls = get_kv_class(TransferBackend.SHM, ct)
         assert cls is not None, f"Missing class for {ct}"
+
+
+def test_aux_data_pack_unpack_and_structs():
+    src_a = np.arange(16, dtype=np.int32).reshape(4, 4)
+    src_b = np.linspace(0.0, 1.0, 8, dtype=np.float32).reshape(4, 2)
+    dst_a = np.zeros_like(src_a)
+    dst_b = np.zeros_like(src_b)
+
+    src_kv_args = SimpleNamespace(
+        aux_data_ptrs=[src_a.ctypes.data, src_b.ctypes.data],
+        aux_item_lens=[src_a.strides[0], src_b.strides[0]],
+    )
+    dst_kv_args = SimpleNamespace(
+        aux_data_ptrs=[dst_a.ctypes.data, dst_b.ctypes.data],
+        aux_item_lens=[dst_a.strides[0], dst_b.strides[0]],
+    )
+    blob = _serialize_aux_buffers(src_kv_args, aux_index=2)
+    _deserialize_aux_buffers(dst_kv_args, aux_index=1, blob=blob)
+    np.testing.assert_array_equal(dst_a[1], src_a[2])
+    np.testing.assert_array_equal(dst_b[1], src_b[2])
+
+    chunk = _ShmTransferKVChunk(
+        room=7,
+        prefill_kv_indices=np.array([0, 1], dtype=np.int32),
+        index_slice=slice(0, 2),
+        is_last=True,
+        prefill_aux_index=2,
+        ready_event=None,
+    )
+    reg = _ShmDecodeRegInfo("s0", "127.0.0.1", 9000, 0, 1, 8)
+    info = _ShmTransferInfo(
+        7, "s0", "127.0.0.1", 9000, np.array([3, 4], dtype=np.int32), 1, 1, False
+    )
+    task = _ShmRecvChunkTask(
+        7, 0, 1, 8, "127.0.0.1", 9001, "/shm_test", 0, 0, 2, 0, 2, 128, True, blob
+    )
+    assert chunk.room == info.room == task.room == 7
+    assert reg.dst_kv_head_num == 8
 
 
 @pytest.mark.parametrize(

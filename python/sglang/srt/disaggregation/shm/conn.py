@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import ctypes
-import dataclasses
 import logging
 import os
 import queue
 import struct
 import threading
 from collections import defaultdict
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+import msgspec
 import numpy as np
 import numpy.typing as npt
 import torch
@@ -85,18 +85,16 @@ def _deserialize_aux_buffers(kv_args: KVArgs, aux_index: int, blob: bytes) -> No
         dst_buf[:] = data
 
 
-@dataclasses.dataclass
-class _ShmTransferKVChunk:
+class _ShmTransferKVChunk(msgspec.Struct):
     room: int
-    prefill_kv_indices: npt.NDArray[np.int32]
-    index_slice: slice
+    prefill_kv_indices: Any
+    index_slice: Any
     is_last: bool
     prefill_aux_index: Optional[int]
-    ready_event: Optional[torch.cuda.Event]
+    ready_event: Optional[Any]
 
 
-@dataclasses.dataclass
-class _ShmDecodeRegInfo:
+class _ShmDecodeRegInfo(msgspec.Struct):
     session_id: str
     endpoint: str
     dst_port: int
@@ -105,21 +103,19 @@ class _ShmDecodeRegInfo:
     dst_kv_head_num: int
 
 
-@dataclasses.dataclass
-class _ShmTransferInfo:
+class _ShmTransferInfo(msgspec.Struct):
     room: int
     session_id: str
     endpoint: str
     dst_port: int
-    dst_kv_indices: npt.NDArray[np.int32]
+    dst_kv_indices: Any
     dst_aux_index: Optional[int]
     required_dst_info_num: int
     is_dummy: bool
     decode_prefix_len: Optional[int] = None
 
 
-@dataclasses.dataclass
-class _ShmRecvChunkTask:
+class _ShmRecvChunkTask(msgspec.Struct):
     room: int
     prefill_tp_rank: int
     prefill_tp_size: int
