@@ -188,46 +188,54 @@ class ShmPinnedRegion:
         self.numa_node = numa_node
         self._closed = False
         self._registered = False
+        self._created_segment = False
         self._fd: Optional[int] = None
         self._mm: Optional[mmap.mmap] = None
         self._base_ptr: int = 0
         self._cudart = _load_cudart()
 
         flags = os.O_RDWR | (os.O_CREAT | os.O_TRUNC if create else 0)
-        self._fd = os.open(str(self.shm_path), flags, 0o600)
-        if create:
-            os.ftruncate(self._fd, self.size_bytes)
-        else:
-            st = os.fstat(self._fd)
-            if self.size_bytes <= 0:
-                self.size_bytes = st.st_size
+        try:
+            self._fd = os.open(str(self.shm_path), flags, 0o600)
+            if create:
+                self._created_segment = True
+                os.ftruncate(self._fd, self.size_bytes)
+            else:
+                st = os.fstat(self._fd)
+                if self.size_bytes <= 0:
+                    self.size_bytes = st.st_size
 
-        self._mm = mmap.mmap(
-            self._fd,
-            self.size_bytes,
-            flags=mmap.MAP_SHARED,
-            prot=mmap.PROT_READ | mmap.PROT_WRITE,
-        )
-        # Obtain exact virtual base address of mmap buffer
-        c_buf = (ctypes.c_char * 1).from_buffer(self._mm)
-        self._base_ptr = ctypes.addressof(c_buf)
-        del c_buf
-
-        if create:
-            _mbind_numa(self._base_ptr, self.size_bytes, self.numa_node)
-            _parallel_touch_pages(self._mm, self.size_bytes, num_threads=touch_threads)
-
-        if register_cuda:
-            rc = self._cudart.cudaHostRegister(
-                ctypes.c_void_p(self._base_ptr),
-                ctypes.c_size_t(self.size_bytes),
-                _CUDA_HOST_REGISTER_PORTABLE | _CUDA_HOST_REGISTER_MAPPED,
+            self._mm = mmap.mmap(
+                self._fd,
+                self.size_bytes,
+                flags=mmap.MAP_SHARED,
+                prot=mmap.PROT_READ | mmap.PROT_WRITE,
             )
-            if rc != 0:
-                raise RuntimeError(
-                    f"cudaHostRegister failed for {self.shm_name} ({self.size_bytes} B): cudaError={rc}"
+            # Obtain exact virtual base address of mmap buffer
+            c_buf = (ctypes.c_char * 1).from_buffer(self._mm)
+            self._base_ptr = ctypes.addressof(c_buf)
+            del c_buf
+
+            if create:
+                _mbind_numa(self._base_ptr, self.size_bytes, self.numa_node)
+                _parallel_touch_pages(
+                    self._mm, self.size_bytes, num_threads=touch_threads
                 )
-            self._registered = True
+
+            if register_cuda:
+                rc = self._cudart.cudaHostRegister(
+                    ctypes.c_void_p(self._base_ptr),
+                    ctypes.c_size_t(self.size_bytes),
+                    _CUDA_HOST_REGISTER_PORTABLE | _CUDA_HOST_REGISTER_MAPPED,
+                )
+                if rc != 0:
+                    raise RuntimeError(
+                        f"cudaHostRegister failed for {self.shm_name} ({self.size_bytes} B): cudaError={rc}"
+                    )
+                self._registered = True
+        except BaseException:
+            self.close()
+            raise
 
         if create:
             atexit.register(self.close)
@@ -316,18 +324,20 @@ class ShmPinnedRegion:
             except Exception:
                 pass
             self._mm = None
+        self._base_ptr = 0
         if self._fd is not None:
             try:
                 os.close(self._fd)
             except Exception:
                 pass
             self._fd = None
-        if self.create:
+        if self._created_segment:
             try:
                 if self.shm_path.exists():
                     self.shm_path.unlink()
             except Exception:
                 pass
+            self._created_segment = False
 
 
 def _cleanup_stale_shm_files(prefix: str = "sglang_pd_shm_") -> int:

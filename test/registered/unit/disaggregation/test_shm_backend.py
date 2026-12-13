@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import mmap
 import multiprocessing as mp
 import os
 import sys
@@ -15,6 +17,7 @@ import torch
 
 from sglang.srt.arg_groups.choices import DISAGG_TRANSFER_BACKEND_CHOICES
 from sglang.srt.disaggregation.common.header import TransportId
+from sglang.srt.disaggregation.shm import shm_channel as shm_channel_mod
 from sglang.srt.disaggregation.shm.conn import (
     _deserialize_aux_buffers,
     _serialize_aux_buffers,
@@ -532,6 +535,73 @@ def test_kv_pack_ptr_bandwidth_smoke():
         f"\n[Pointer-Array uint4 Kernel] 100% fragmented 2048 tok (144 MiB): {ms:.3f} ms -> {gbps:.1f} GB/s"
     )
     assert gbps > 200.0, f"Unexpectedly low HBM bandwidth: {gbps:.1f} GB/s"
+
+
+def test_shm_pinned_region_unwinds_on_pin_failure(monkeypatch):
+    fake_cudart = SimpleNamespace(
+        cudaHostRegister=lambda *args: 2,
+        cudaHostUnregister=lambda *args: 0,
+    )
+    opened_fds: list[int] = []
+    opened_mmaps: list[mmap.mmap] = []
+    real_open = os.open
+    real_mmap = mmap.mmap
+
+    def _spy_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened_fds.append(fd)
+        return fd
+
+    def _spy_mmap(*args, **kwargs):
+        mm = real_mmap(*args, **kwargs)
+        opened_mmaps.append(mm)
+        return mm
+
+    monkeypatch.setattr(shm_channel_mod, "_load_cudart", lambda: fake_cudart)
+    monkeypatch.setattr(shm_channel_mod.os, "open", _spy_open)
+    monkeypatch.setattr(shm_channel_mod.mmap, "mmap", _spy_mmap)
+
+    # 1. Creator path: mapping, fd, and created /dev/shm segment must all unwind.
+    shm_name = f"/sglang_pd_shm_pin_fail_{os.getpid()}"
+    shm_path = Path("/dev/shm") / shm_name.lstrip("/")
+    with pytest.raises(RuntimeError, match="cudaHostRegister failed"):
+        ShmPinnedRegion(shm_name, 1024 * 1024, create=True, register_cuda=True)
+
+    assert len(opened_fds) == 1
+    assert len(opened_mmaps) == 1
+    assert opened_mmaps[0].closed
+    with pytest.raises(OSError) as exc_info:
+        os.fstat(opened_fds[0])
+    assert exc_info.value.errno == errno.EBADF
+    assert not shm_path.exists()
+
+    # 2. Consumer path: mapping and fd must unwind without unlinking creator's segment.
+    opened_fds.clear()
+    opened_mmaps.clear()
+    creator = ShmPinnedRegion(
+        f"/sglang_pd_shm_pin_fail_consumer_{os.getpid()}",
+        1024 * 1024,
+        create=True,
+        register_cuda=False,
+    )
+    try:
+        opened_fds.clear()
+        opened_mmaps.clear()
+        with pytest.raises(RuntimeError, match="cudaHostRegister failed"):
+            ShmPinnedRegion(
+                creator.shm_name, 1024 * 1024, create=False, register_cuda=True
+            )
+
+        assert len(opened_fds) == 1
+        assert len(opened_mmaps) == 1
+        assert opened_mmaps[0].closed
+        with pytest.raises(OSError) as exc_info:
+            os.fstat(opened_fds[0])
+        assert exc_info.value.errno == errno.EBADF
+        assert creator.shm_path.exists()
+    finally:
+        creator.close()
+    assert not creator.shm_path.exists()
 
 
 if __name__ == "__main__":
